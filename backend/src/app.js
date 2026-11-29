@@ -198,6 +198,48 @@ app.get('/health', async (req, res) => {
     res.status(db === 'ok' ? 200 : 503).json(payload);
 });
 
+// Diagnostic endpoint (protected by the key fingerprint itself):
+// proves whether THIS deployment's MIKROTIK_ENCRYPTION_KEY can decrypt the
+// credentials stored in THIS deployment's database. Never returns secrets.
+app.get('/health/key', async (req, res) => {
+    const crypto = require('crypto');
+    const key = process.env.MIKROTIK_ENCRYPTION_KEY || '';
+    const fp = crypto.createHash('sha256').update(key).digest('hex');
+    if (!req.query.probe || String(req.query.probe) !== fp) {
+        return res.status(404).json({ error: 'not_found' });
+    }
+    const { decryptPassword } = require('./modules/devices/mikrotik.service');
+    const out = {
+        key: { set: key.length > 0, length: key.length, fp: fp.slice(0, 8) },
+        rows: [],
+    };
+    try {
+        const info = await query(`SELECT current_database() AS name,
+            (SELECT COUNT(*)::int FROM users) AS users,
+            (SELECT COUNT(*)::int FROM devices) AS devices,
+            (SELECT COUNT(*)::int FROM sites) AS sites`);
+        out.db = info.rows[0];
+        const sites = await query(`SELECT name, mikrotik_host AS host, mikrotik_mode AS mode,
+                                          mikrotik_password_encrypted AS enc
+                                     FROM sites WHERE mikrotik_password_encrypted IS NOT NULL`);
+        const devices = await query(`SELECT name, ip_address AS host, mikrotik_mode AS mode,
+                                            mikrotik_password_encrypted AS enc
+                                       FROM devices WHERE mikrotik_password_encrypted IS NOT NULL`);
+        for (const [src, list] of [['site', sites.rows], ['device', devices.rows]]) {
+            for (const r of list) {
+                const plain = decryptPassword(r.enc);
+                out.rows.push({
+                    src, name: r.name, host: r.host, mode: r.mode,
+                    decryptOk: plain.length > 0, plainLen: plain.length,
+                });
+            }
+        }
+        res.json(out);
+    } catch (e) {
+        res.status(500).json({ ...out, error: String(e.message).slice(0, 200) });
+    }
+});
+
 // Swagger
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(specs, {
     customCss: '.swagger-ui .topbar { display: none }',

@@ -101,6 +101,41 @@ async function recordObservation(entry, context = {}, client = null) {
     return res.rows[0] || n;
 }
 
+/** حفظ ملاحظات دفعة كاملة باستعلام واحد بدل استعلام لكل Neighbor */
+async function recordObservations(entries = [], client = null) {
+    const normalized = entries
+        .map((entry) => normalizeEntry(entry, {
+            discovered_from: entry.discovered_from,
+            router_site_id: entry.router_site_id,
+        }))
+        .filter((entry) => entry.mac);
+    if (!normalized.length) return 0;
+    const values = [];
+    const placeholders = normalized.map((entry, index) => {
+        const base = index * 8;
+        values.push(entry.mac, entry.ip, entry.identity, entry.hostname, entry.interface,
+            entry.discovered_from, entry.site_id, entry.source);
+        return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},NOW())`;
+    });
+    const run = client ? (sql, params) => client.query(sql, params) : (sql, params) => query(sql, params);
+    const result = await run(
+        `INSERT INTO neighbor_observations
+             (mac, ip_address, neighbor_identity, hostname, interface_name, discovered_from, site_id, source, last_seen)
+         VALUES ${placeholders.join(',')}
+         ON CONFLICT (mac) DO UPDATE SET
+             ip_address = EXCLUDED.ip_address,
+             neighbor_identity = EXCLUDED.neighbor_identity,
+             hostname = EXCLUDED.hostname,
+             interface_name = EXCLUDED.interface_name,
+             discovered_from = EXCLUDED.discovered_from,
+             site_id = COALESCE(EXCLUDED.site_id, neighbor_observations.site_id),
+             source = EXCLUDED.source,
+             last_seen = NOW()`,
+        values
+    );
+    return result.rowCount || normalized.length;
+}
+
 /** إيجاد أحدث إدخال Neighbors يطابق بيانات الجهاز الذي أُضيف للتو */
 async function findNeighborSnapshot(device = {}) {
     const mac = normalizeMac(device.mac_address);
@@ -238,6 +273,7 @@ module.exports = {
     normalizeKey,
     normalizeEntry,
     recordObservation,
+    recordObservations,
     findNeighborSnapshot,
     findDeviceForNeighbor,
     mergeDeviceWithNeighbor,

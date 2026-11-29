@@ -372,6 +372,18 @@ async function syncAllRouters(trigger = 'manual') {
                             WHERE is_pre_provisioned = true AND approval_status = 'approved'
                             ORDER BY id LIMIT 5000`)).rows,
                     };
+                    const batchMacs = batch.map((item) => item.mac).filter(Boolean);
+                    const existingRows = batchMacs.length
+                        ? (await client.query(
+                            `SELECT id, name, site_id, status, ip_address, hostname, interface_name,
+                                    discovery_source, discovered_from, mac_address
+                             FROM devices WHERE UPPER(mac_address) = ANY($1::text[])`,
+                            [batchMacs]
+                        )).rows
+                        : [];
+                    const existingByMac = new Map(existingRows.map((row) => [String(row.mac_address).toUpperCase(), row]));
+                    // لقطة Neighbors كاملة باستعلام واحد لكل دفعة.
+                    await provisioning.recordObservations(batch, client).catch(() => null);
                     for (const entry of batch) {
                     const mac = entry.mac;
                     const ip = entry.ip ? String(entry.ip).slice(0, 45) : null;
@@ -383,9 +395,6 @@ async function syncAllRouters(trigger = 'manual') {
                         discovered_from: entry.discovered_from,
                         router_site_id: entry.router_site_id,
                     };
-                    // لقطة Neighbors تُحفظ دائماً لتُستخدم في المطابقة الفورية عند إضافة جهاز
-                    await provisioning.recordObservation(entry, entryContext, client).catch(() => null);
-
                     // جهاز محضّر مسبقاً يظهر الآن أول مرة → يُفعّل ويُدمج بلا جهاز مكرر
                     const activated = await provisioning
                         .activatePreProvisioned(entry, entryContext, client, pendingCache)
@@ -399,12 +408,8 @@ async function syncAllRouters(trigger = 'manual') {
                         continue;
                     }
 
-                    const existing = await client.query(
-                        `SELECT id, name, site_id, status, ip_address, hostname, interface_name,
-                                discovery_source, discovered_from
-                         FROM devices WHERE UPPER(mac_address) = $1 LIMIT 1`,
-                        [mac]
-                    );
+                    const existingRow = existingByMac.get(String(mac).toUpperCase());
+                    const existing = { rows: existingRow ? [existingRow] : [] };
 
                     if (existing.rows.length > 0) {
                         const prev = existing.rows[0];

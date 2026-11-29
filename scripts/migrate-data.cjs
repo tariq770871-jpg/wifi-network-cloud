@@ -69,10 +69,12 @@ const q = (name) => `"${String(name).replace(/"/g, '""')}"`;
   try {
     await source.query('BEGIN READ ONLY');
 
-    // تعطيل قيود المفاتيح الخارجية على الهدف أثناء النقل فقط. الرئيسية فيها دورات
-    // (devices <-> network_routes) لا يمكن ترتيبها ببساطة. مستخدم postgres في
-    // Supabase يملك الصلاحية، ونُعيد القيود فور انتهاء النقل.
-    await target.query('SET session_replication_role = replica');
+    // تعطيل قيود المفاتيح الخارجية داخل معاملة النقل فقط (SET LOCAL) حتى لا
+    // تتأثر جلسات أخرى على مجمّع اتصالات Supabase. الرئيسية فيها دورات
+    // (devices <-> network_routes) لا يمكن ترتيبها ببساطة.
+    await target.query('BEGIN');
+    let targetTxOpen = true;
+    await target.query('SET LOCAL session_replication_role = replica');
 
     const tablesResult = await source.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name"
@@ -149,16 +151,20 @@ const q = (name) => `"${String(name).replace(/"/g, '""')}"`;
 
     try {
       for (const table of tables) await copyTable(table);
-    } finally {
-      await target.query('SET session_replication_role = origin');
-    }
 
-    // مقارنة أعداد الجداول الأساسية للتأكد من اكتمال النقل.
-    for (const table of ['users', 'networks', 'devices', 'sites', 'map_points']) {
-      const s = await source.query(`SELECT count(*)::int AS n FROM ${q(table)}`);
-      const t = await target.query(`SELECT count(*)::int AS n FROM ${q(table)}`);
-      console.log(`CHECK ${table}: ${s.rows[0].n} → ${t.rows[0].n}`);
-      if (s.rows[0].n !== t.rows[0].n) throw new Error(`عدد ${table} غير مطابق`);
+      // مقارنة أعداد الجداول الأساسية للتأكد من اكتمال النقل.
+      for (const table of ['users', 'networks', 'devices', 'sites', 'map_points']) {
+        const s = await source.query(`SELECT count(*)::int AS n FROM ${q(table)}`);
+        const t = await target.query(`SELECT count(*)::int AS n FROM ${q(table)}`);
+        console.log(`CHECK ${table}: ${s.rows[0].n} → ${t.rows[0].n}`);
+        if (s.rows[0].n !== t.rows[0].n) throw new Error(`عدد ${table} غير مطابق`);
+      }
+
+      await target.query('COMMIT');
+      targetTxOpen = false;
+    } catch (err) {
+      if (targetTxOpen) await target.query('ROLLBACK').catch(() => {});
+      throw err;
     }
 
     await source.query('ROLLBACK'); // لا شيء ليُتراجع فعلياً — تأكيد قراءة فقط

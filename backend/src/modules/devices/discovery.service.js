@@ -361,6 +361,13 @@ async function syncAllRouters(trigger = 'manual') {
             const client = await pool.connect();
             try {
                 await client.query('BEGIN');
+                // تحميل الأجهزة المحضّرة مرة واحدة بدل إعادة SELECT حتى 5000
+                // صف لكل Neighbor؛ هذا مهم عند مزامنة 198 جهازاً على Vercel.
+                const pendingCache = {
+                    rows: (await client.query(`SELECT * FROM devices
+                        WHERE is_pre_provisioned = true AND approval_status = 'approved'
+                        ORDER BY id LIMIT 5000`)).rows,
+                };
                 for (const entry of allEntries) {
                     const mac = entry.mac;
                     const ip = entry.ip ? String(entry.ip).slice(0, 45) : null;
@@ -377,7 +384,7 @@ async function syncAllRouters(trigger = 'manual') {
 
                     // جهاز محضّر مسبقاً يظهر الآن أول مرة → يُفعّل ويُدمج بلا جهاز مكرر
                     const activated = await provisioning
-                        .activatePreProvisioned(entry, entryContext, client)
+                        .activatePreProvisioned(entry, entryContext, client, pendingCache)
                         .catch(() => null);
                     if (activated) {
                         summary.matched_count += 1;

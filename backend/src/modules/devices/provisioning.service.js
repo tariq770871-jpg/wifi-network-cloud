@@ -198,12 +198,14 @@ async function mergeDeviceWithNeighbor(deviceId, technician = {}, entry = {}) {
  * تفعيل جهاز محضّر مسبقاً عند أول ظهور له في Neighbors.
  * يُستدعى داخل معاملة المزامنة حتى لا يتكرر أو يُضاف جهاز جديد.
  */
-async function activatePreProvisioned(entry, context = {}, client = null) {
+async function activatePreProvisioned(entry, context = {}, client = null, pendingCache = null) {
     const n = normalizeEntry(entry, context);
     const run = client ? (sql, params) => client.query(sql, params) : (sql, params) => query(sql, params);
-    const pending = await run(`SELECT * FROM devices
-        WHERE is_pre_provisioned = true AND approval_status = 'approved' ORDER BY id LIMIT 5000`);
-    const device = pickBestMatch(pending.rows, n);
+    // لا تعِد قراءة 5000 صف لكل Neighbor في دورة كبيرة؛ هذا كان يسبب مئات
+    // الاستعلامات ويجعل Serverless ينقطع قبل إكمال قائمة Neighbors.
+    const pendingRows = pendingCache?.rows || (await run(`SELECT * FROM devices
+        WHERE is_pre_provisioned = true AND approval_status = 'approved' ORDER BY id LIMIT 5000`)).rows;
+    const device = pickBestMatch(pendingRows, n);
     if (!device) return null;
 
     const res = await run(
@@ -225,6 +227,9 @@ async function activatePreProvisioned(entry, context = {}, client = null) {
          RETURNING id, name, site_id, status, last_seen, is_pre_provisioned`,
         [device.id, n.ip, n.hostname, n.interface, n.source, n.discovered_from, n.site_id]
     );
+    if (res.rows[0] && pendingCache?.rows) {
+        pendingCache.rows = pendingCache.rows.filter((row) => Number(row.id) !== Number(device.id));
+    }
     return res.rows[0] || null;
 }
 

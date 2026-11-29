@@ -358,17 +358,21 @@ async function syncAllRouters(trigger = 'manual') {
         // حماية مهمة: إذا فشل الاتصال بكل الراوترات لا نعلّم الأجهزة بالانقطاع
         // (قد يكون الانقطاع في اتصال الخادم بالراوتر وليس في الشبكة نفسها)
         if (summary.routers_ok > 0 && okSources.length > 0) {
-            const client = await pool.connect();
-            try {
-                await client.query('BEGIN');
-                // تحميل الأجهزة المحضّرة مرة واحدة بدل إعادة SELECT حتى 5000
-                // صف لكل Neighbor؛ هذا مهم عند مزامنة 198 جهازاً على Vercel.
-                const pendingCache = {
-                    rows: (await client.query(`SELECT * FROM devices
-                        WHERE is_pre_provisioned = true AND approval_status = 'approved'
-                        ORDER BY id LIMIT 5000`)).rows,
-                };
-                for (const entry of allEntries) {
+            // الحفظ المرحلي: لا نضع 198 جهازاً في معاملة واحدة طويلة. كل دفعة
+            // تُثبت وحدها، بينما تعليم الأجهزة كمنقطعة مؤجل حتى نجاح كل الدفعات.
+            const BATCH_SIZE = 25;
+            let persistenceComplete = true;
+            for (let offset = 0; offset < allEntries.length; offset += BATCH_SIZE) {
+                const batch = allEntries.slice(offset, offset + BATCH_SIZE);
+                const client = await pool.connect();
+                try {
+                    await client.query('BEGIN');
+                    const pendingCache = {
+                        rows: (await client.query(`SELECT * FROM devices
+                            WHERE is_pre_provisioned = true AND approval_status = 'approved'
+                            ORDER BY id LIMIT 5000`)).rows,
+                    };
+                    for (const entry of batch) {
                     const mac = entry.mac;
                     const ip = entry.ip ? String(entry.ip).slice(0, 45) : null;
                     const host = entry.hostname ? String(entry.hostname).trim().slice(0, 100) || null : null;
@@ -469,53 +473,57 @@ async function syncAllRouters(trigger = 'manual') {
                         summary.new_count += 1;
                     }
                     summary.seen_count += 1;
+                    }
+                    await client.query('COMMIT');
+                } catch (e) {
+                    persistenceComplete = false;
+                    await client.query('ROLLBACK').catch(() => {});
+                    summary.errors.push(`حفظ الدفعة ${Math.floor(offset / BATCH_SIZE) + 1}: ${e.message}`);
+                } finally {
+                    client.release();
                 }
+            }
 
-                // تعليم الأجهزة المكتشفة سابقاً ولم تعد تظهر في هذا المسح — انقطعت الآن
-                // (last_seen تبقى كما هي — منها تُبنى فلاتر الانقطاع 24 ساعة / أكثر)
-                const macs = summary.seen_count > 0
-                    ? allEntries.map((e) => e.mac)
-                    : ['__none__'];
-                const offRes = await client.query(
-                    `UPDATE devices SET
-                         status = 'offline',
-                         offline_since = CASE WHEN offline_since IS NOT NULL AND offline_since >= CURRENT_DATE
-                             THEN offline_since ELSE NOW() END,
-                         offline_ignored_at = NULL,
-                         updated_at = NOW()
-                     WHERE status = 'online'
-                       AND (is_auto_discovered = true OR discovery_source IS NOT NULL)
-                       AND (discovered_from IS NULL OR discovered_from <> ALL($2::text[]))
-                        AND (mac_address IS NULL OR UPPER(mac_address) <> ALL($1::text[]))
-                      RETURNING id, name, site_id`,
-                    [macs, failedSources]
-                );
-                summary.offline_count = offRes.rowCount || 0;
-                if (Array.isArray(offRes.rows)) offlineDevices.push(...offRes.rows);
+            // لا نعلّم أي جهاز كمنقطع إلا بعد نجاح القراءة والحفظ لكل الدفعات.
+            if (persistenceComplete) {
+                const client = await pool.connect();
+                try {
+                    await client.query('BEGIN');
+                    const macs = summary.seen_count > 0 ? allEntries.map((e) => e.mac) : ['__none__'];
+                    const offRes = await client.query(
+                        `UPDATE devices SET status = 'offline',
+                             offline_since = CASE WHEN offline_since IS NOT NULL AND offline_since >= CURRENT_DATE
+                                 THEN offline_since ELSE NOW() END,
+                             offline_ignored_at = NULL, updated_at = NOW()
+                         WHERE status = 'online'
+                           AND (is_auto_discovered = true OR discovery_source IS NOT NULL)
+                           AND (discovered_from IS NULL OR discovered_from <> ALL($2::text[]))
+                           AND (mac_address IS NULL OR UPPER(mac_address) <> ALL($1::text[]))
+                         RETURNING id, name, site_id`,
+                        [macs, failedSources]
+                    );
+                    summary.offline_count = offRes.rowCount || 0;
+                    if (Array.isArray(offRes.rows)) offlineDevices.push(...offRes.rows);
+                    await client.query('COMMIT');
+                } catch (e) {
+                    await client.query('ROLLBACK').catch(() => {});
+                    persistenceComplete = false;
+                    summary.errors.push(`تحديث حالات الانقطاع: ${e.message}`);
+                } finally {
+                    client.release();
+                }
+            }
 
-                await client.query('COMMIT');
-                // إشعارات الانقطاع بعد الحفظ — حد أقصى 15 حتى لا نُغرق صندوق الإشعارات
-                offlineDevices.slice(0, 15).forEach((d) => {
-                    emitToRoles('device:offline', {
-                        id: d.id,
-                        name: d.name,
-                        site_id: d.site_id,
-                        message: `جهاز طفي (انقطع عن الاتصال): ${d.name}`,
-                    });
-                });
-                recoveredDevices.slice(0, 15).forEach((d) => {
-                    emitToRoles('device:online', {
-                        id: d.id,
-                        name: d.name,
-                        site_id: d.site_id,
-                        message: `جهاز عاد للاتصال: ${d.name}`,
-                    });
-                });
-            } catch (e) {
-                await client.query('ROLLBACK').catch(() => {});
-                throw e;
-            } finally {
-                client.release();
+            summary.persistence_complete = persistenceComplete;
+            if (persistenceComplete) {
+                offlineDevices.slice(0, 15).forEach((d) => emitToRoles('device:offline', {
+                    id: d.id, name: d.name, site_id: d.site_id,
+                    message: `جهاز طفي (انقطع عن الاتصال): ${d.name}`,
+                }));
+                recoveredDevices.slice(0, 15).forEach((d) => emitToRoles('device:online', {
+                    id: d.id, name: d.name, site_id: d.site_id,
+                    message: `جهاز عاد للاتصال: ${d.name}`,
+                }));
             }
         }
 

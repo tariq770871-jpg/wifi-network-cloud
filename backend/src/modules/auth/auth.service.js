@@ -1,7 +1,12 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const { query } = require('../../shared/db');
 const config = require('../../shared/config');
+
+// SECURITY (A5): بصمة كلمة المرور داخل التوكن — أي تغيير للكلمة يبطل كل التوكنات القديمة فوراً
+const passwordFingerprint = (hashedPassword) =>
+    crypto.createHash('sha256').update(hashedPassword).digest('hex').slice(0, 12);
 
 class AuthService {
     /**
@@ -45,7 +50,7 @@ class AuthService {
         }
 
         const token = jwt.sign(
-            { userId: user.id, username: user.username, role: user.role },
+            { userId: user.id, username: user.username, role: user.role, pwv: passwordFingerprint(user.hashed_password) },
             config.jwt.secret,
             { expiresIn: config.jwt.expiresIn }
         );
@@ -78,8 +83,12 @@ class AuthService {
         if (!currentPassword || !newPassword) {
             throw { statusCode: 400, message: 'كلمة المرور الحالية والجديدة مطلوبتان' };
         }
-        if (newPassword.length < 6) {
-            throw { statusCode: 400, message: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل' };
+        // SECURITY (A7): توحيد السياسة — 8 أحرف + أحرف مع أرقام أو رموز
+        if (newPassword.length < 8) {
+            throw { statusCode: 400, message: 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل' };
+        }
+        if (!(/[A-Za-z\u0600-\u06FF]/.test(newPassword) && /[\d\W]/.test(newPassword))) {
+            throw { statusCode: 400, message: 'كلمة المرور الجديدة يجب أن تجمع أحرفاً مع أرقام أو رموز' };
         }
 
         const result = await query('SELECT hashed_password FROM users WHERE id = $1', [userId]);

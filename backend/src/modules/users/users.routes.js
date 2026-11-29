@@ -5,6 +5,13 @@ const { authenticate, authorize } = require('../../shared/middleware/auth');
 const { validateRequest } = require('../../shared/middleware/validate');
 const { getAll, getById, update, controlTracking, vetoTracking, create, remove, resetPassword, getMapLayer, updateMapLayer, getMapPosition, updateMapPosition } = require('./users.controller');
 
+// SECURITY (A7): سياسة موحّدة مع مسارات المصادقة — 8 أحرف + أحرف مع أرقام أو رموز
+const passwordRules = (field) => [
+    body(field).isLength({ min: 8 }).withMessage('كلمة المرور 8 أحرف على الأقل'),
+    body(field).custom((v) => /[A-Za-z\u0600-\u06FF]/.test(String(v)) && /[\d\W]/.test(String(v)))
+        .withMessage('كلمة المرور يجب أن تجمع أحرفاً مع أرقام أو رموز'),
+];
+
 router.get('/',
     [
         query('page').optional().isInt({ min: 1 }),
@@ -19,7 +26,7 @@ router.get('/',
 router.post('/',
     [
         body('username').trim().isLength({ min: 3, max: 50 }).withMessage('اسم المستخدم بين 3 و 50 حرف'),
-        body('password').isLength({ min: 6 }).withMessage('كلمة المرور 6 أحرف على الأقل'),
+        ...passwordRules('password'),
         body('full_name').trim().notEmpty().withMessage('الاسم الكامل مطلوب').isLength({ max: 100 }).withMessage('الاسم الكامل 100 حرف كحد أقصى'),
         body('role').optional().isIn(['admin', 'support', 'technician']).withMessage('الدور يجب أن يكون admin أو support أو technician'),
         body('phone').optional({ values: 'falsy' }).isString().trim().isLength({ max: 20 }).withMessage('الهاتف 20 حرف كحد أقصى'),
@@ -76,7 +83,7 @@ router.delete('/:id',
 router.put('/:id/password',
     [
         param('id').isInt({ min: 1 }),
-        body('new_password').isLength({ min: 6 }).withMessage('كلمة المرور الجديدة 6 أحرف على الأقل'),
+        ...passwordRules('new_password'),
     ],
     validateRequest,
     authenticate,

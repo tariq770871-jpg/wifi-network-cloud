@@ -1,6 +1,11 @@
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const { query } = require('../db');
 const config = require('../config');
+
+// SECURITY (A5): بصمة كلمة المرور داخل التوكن — نفس الحساب في auth.service.login
+const passwordFingerprint = (hashedPassword) =>
+    crypto.createHash('sha256').update(hashedPassword).digest('hex').slice(0, 12);
 
 const authenticate = async (req, res, next) => {
     try {
@@ -13,7 +18,8 @@ const authenticate = async (req, res, next) => {
 
         const decoded = jwt.verify(token, config.jwt.secret);
         const result = await query(
-            'SELECT id, username, full_name, role, tracking_enabled, tracking_veto FROM users WHERE id = $1',
+            // SECURITY (A5): نجلب بصمة كلمة المرور للتحقق من صلاحية التوكن عند كل طلب
+            'SELECT id, username, full_name, role, tracking_enabled, tracking_veto, hashed_password FROM users WHERE id = $1',
             [decoded.userId]
         );
 
@@ -21,7 +27,14 @@ const authenticate = async (req, res, next) => {
             return res.status(401).json({ success: false, error: 'المستخدم غير موجود' });
         }
 
-        req.user = result.rows[0];
+        // SECURITY (A5): توكن صادر قبل آخر تغيير لكلمة المرور يُرفض فوراً
+        // (التوكنات القديمة بلا بصمة تُرفض أيضاً — يتطلب تسجيل دخول واحد بعد النشر)
+        const { hashed_password, ...safeUser } = result.rows[0];
+        if (!decoded.pwv || decoded.pwv !== passwordFingerprint(hashed_password)) {
+            return res.status(401).json({ success: false, error: 'انتهت صلاحية الجلسة — سجّل الدخول من جديد' });
+        }
+
+        req.user = safeUser;
         next();
     } catch {
         return res.status(401).json({ success: false, error: 'رمز المصادقة غير صالح' });

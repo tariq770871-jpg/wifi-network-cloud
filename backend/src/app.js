@@ -184,25 +184,28 @@ app.get('/health', async (req, res) => {
         await query('SELECT 1');
     } catch {
         db = 'degraded';
+        logger.error('Health check: database degraded', { requestId: req.id });
     }
-    const payload = {
+    // SECURITY (A6): الاستجابة العامة تقتصر على status وdb وtimestamp —
+    // حالة الترحيل واسم البيئة وزمن التشغيل ورسالة الخطأ تظهر في سجلات Vercel للمالك فقط
+    if (migrationState.error) {
+        logger.warn('Health check: migration error present', { requestId: req.id, error: String(migrationState.error).slice(0, 300) });
+    }
+    res.status(db === 'ok' ? 200 : 503).json({
         status: 'ok',
         db,
-        // حالة ترقيات المخطط الذاتية (disabled/running/done/failed)
-        migration: migrationState.status,
         timestamp: new Date().toISOString(),
-        env: config.env,
-        uptime_s: Math.floor(process.uptime()),
-    };
-    if (migrationState.error) payload.migration_error = migrationState.error;
-    res.status(db === 'ok' ? 200 : 503).json(payload);
+    });
 });
 
-// Swagger
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(specs, {
-    customCss: '.swagger-ui .topbar { display: none }',
-    swaggerOptions: { persistAuthorization: true },
-}));
+// Swagger — SECURITY (A6): وثائق الواجهة البرمجية غير منشورة في الإنتاج
+// (تعيد 404 عبر معالج المسارات غير الموجودة)؛ تبقى متاحة في التطوير والاختبار
+if (config.env !== 'production') {
+    app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(specs, {
+        customCss: '.swagger-ui .topbar { display: none }',
+        swaggerOptions: { persistAuthorization: true },
+    }));
+}
 
 // API Routes
 app.use('/api/auth', authRoutes);

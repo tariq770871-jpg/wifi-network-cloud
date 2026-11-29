@@ -2,6 +2,7 @@
  * Devices Controller - وحدة الأجهزة مع دمج MikroTik
  */
 const { success, error, respondError } = require('../../shared/utils/response');
+const logger = require('../../shared/utils/logger');
 const devicesService = require('./devices.service');
 const { scheduleCoordinateCache } = require('../map-tiles/map-tiles.service');
 const { emitToRoles } = require('../../shared/realtime');
@@ -427,6 +428,15 @@ const deleteDevice = async (req, res) => {
 const testDeviceConnection = async (req, res) => {
     try {
         const result = await devicesService.testDeviceConnection(req.params.id);
+        // SECURITY (A8): تدقيق استدعاءات اختبار الاتصال — من استدعى وأي جهاز ومتى
+        // (النقطة تبقى متاحة للفنيين لتشخيص الميدان، مع توثيق كامل في السجلات)
+        logger.info('AUDIT: device connection test', {
+            requestId: req.id,
+            userId: req.user?.id,
+            username: req.user?.username,
+            deviceId: req.params.id,
+            success: !!result.success,
+        });
         if (result.notFound) return error(res, req.t('NOT_FOUND'), 404);
         refreshRoutesAfterDeviceChange();
         success(res, result, result.success ? 'الاتصال بجهاز MikroTik ناجح' : 'فشل الاتصال بجهاز MikroTik');

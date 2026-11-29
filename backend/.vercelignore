@@ -1,0 +1,7 @@
+# Tiles are served as static files by the web project (web/public/map-tiles).
+# Exclude them from the serverless function bundle to stay under size limits.
+public/map-tiles/
+.pgdata/
+*.log
+tests/
+coverage/

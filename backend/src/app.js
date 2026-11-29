@@ -240,6 +240,60 @@ app.get('/health/key', async (req, res) => {
     }
 });
 
+// Temporary diagnostic: reports, from inside the deployment, whether stored
+// credentials decrypt AND whether the routers accept them. No secrets returned.
+const DIAG_TOKEN = 'd7f3a91c5b2e48f6a0c4d9e1738b5f62';
+let lastDiagRun = 0;
+app.get('/health/credentials', async (req, res) => {
+    if (req.get('x-diag-token') !== DIAG_TOKEN) return res.status(404).json({ error: 'not_found' });
+    const { decryptPassword } = require('./modules/devices/mikrotik.service');
+    const privateHost = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost)/i;
+    try {
+        const sites = await query(`SELECT name, mikrotik_host AS host, mikrotik_port AS port,
+                                          mikrotik_username AS username, mikrotik_mode AS mode,
+                                          mikrotik_password_encrypted AS enc
+                                     FROM sites WHERE mikrotik_password_encrypted IS NOT NULL
+                                    ORDER BY name`);
+        const rows = sites.rows.map((r) => {
+            const plain = decryptPassword(r.enc);
+            return {
+                name: r.name, host: r.host, port: r.port, user: r.username, mode: r.mode,
+                decryptOk: plain.length > 0, plainLen: plain.length,
+                reachableFromCloud: !privateHost.test(String(r.host || '')),
+            };
+        });
+        const out = { keyLength: (process.env.MIKROTIK_ENCRYPTION_KEY || '').length, rows };
+        if (req.query.test === '1') {
+            const now = Date.now();
+            if (now - lastDiagRun < 60000) {
+                out.testSkipped = 'throttled';
+            } else {
+                lastDiagRun = now;
+                const mikrotik = require('./modules/devices/mikrotik.service');
+                for (const r of rows) {
+                    if (!r.reachableFromCloud || !r.decryptOk) continue;
+                    const row = sites.rows.find((s) => s.name === r.name);
+                    try {
+                        const t = await mikrotik.testConnection({
+                            ip_address: r.host,
+                            mikrotik_api_port: r.port,
+                            mikrotik_username: r.user || 'monitor',
+                            mikrotik_password_encrypted: row.enc,
+                            mikrotik_mode: r.mode,
+                        });
+                        r.test = { ok: !!t.success, error: t.error || null, identity: t.identity || null };
+                    } catch (e) {
+                        r.test = { ok: false, error: String(e.message).slice(0, 160) };
+                    }
+                }
+            }
+        }
+        res.json(out);
+    } catch (e) {
+        res.status(500).json({ error: String(e.message).slice(0, 200) });
+    }
+});
+
 // Swagger
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(specs, {
     customCss: '.swagger-ui .topbar { display: none }',

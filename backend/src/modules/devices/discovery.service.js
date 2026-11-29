@@ -263,8 +263,11 @@ async function getMikrotikRouters() {
         ),
     ]);
 
+    // عند وجود سجل جهاز قديم وسجل شبكة لنفس العنوان، يجب استخدام إعداد الشبكة
+    // لأن اختبار الاتصال وحفظ بيانات MikroTik يتمان من شاشة الشبكة. السجل القديم
+    // كان يأتي أولاً ويطغى على كلمة المرور الصحيحة، فينتج login failure أثناء المزامنة.
     const seenHosts = new Set();
-    return [...devicesRes.rows, ...sitesRes.rows].filter((r) => {
+    return [...sitesRes.rows, ...devicesRes.rows].filter((r) => {
         const key = String(r.ip_address).trim().toLowerCase();
         if (seenHosts.has(key)) return false;
         seenHosts.add(key);

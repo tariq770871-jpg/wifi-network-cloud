@@ -644,6 +644,10 @@ export default function DevicesPage() {
       const s = resp?.data || {}
       invalidateAll()
       queryClient.invalidateQueries({ queryKey: ['discovery-status'] })
+      if (s.busy) {
+        toast('توجد مزامنة جارية من MikroTik — انتظر اكتمالها ثم حدّث القائمة', { duration: 6000 })
+        return
+      }
       toast.success(
         `تم جلب ${s.seen_count ?? 0} جهاز — جديد: ${s.new_count ?? 0} · تحديث: ${s.updated_count ?? 0} · انقطع: ${s.offline_count ?? 0}`,
         { duration: 6000 }
@@ -652,7 +656,14 @@ export default function DevicesPage() {
         toast.error(`ملاحظات: ${s.errors.slice(0, 2).join(' — ')}`, { duration: 6000 })
       }
     },
-    onError: (err) => toast.error(err.response?.data?.error || 'تعذر جلب الأجهزة من MikroTik', { duration: 6000 }),
+    onError: (err) => {
+      if (err.response?.status === 409) {
+        queryClient.invalidateQueries({ queryKey: ['discovery-status'] })
+        toast('المزامنة جارية بالفعل — انتظر انتهاء الدورة الحالية', { duration: 6000 })
+        return
+      }
+      toast.error(err.response?.data?.error || 'تعذر جلب الأجهزة من MikroTik', { duration: 6000 })
+    },
   })
 
   // FEATURE: تغيير فترة الجلب التلقائي فوراً — تُحفظ في قاعدة البيانات وتُطبَّق بعد إعادة التشغيل

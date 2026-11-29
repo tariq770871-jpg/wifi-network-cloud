@@ -30,6 +30,9 @@ const provisioning = require('./provisioning.service');
 
 const SETTINGS_KEY = 'discovery_auto_interval_minutes';
 const MAX_NAME_LEN = 100;
+// Vercel Serverless لا يضمن بقاء العملية أو تشغيل setInterval بين الطلبات.
+// تشغيله هناك يسبب دورات متداخلة و409 عند الضغط على المزامنة اليدوية.
+const IS_SERVERLESS = process.env.VERCEL === '1' || !!process.env.AWS_LAMBDA_FUNCTION_NAME;
 
 // الخيارات المعروضة في الواجهة — المفاتيح هي القيم المخزنة/المُرسلة
 const INTERVAL_OPTIONS = [
@@ -212,6 +215,10 @@ async function startScheduler() {
     stopScheduler();
     await cleanupStaleRuns();
     const value = await getAutoInterval();
+    if (IS_SERVERLESS) {
+        console.log('[Discovery] المجدول الداخلي معطل في Serverless — استخدم المزامنة اليدوية أو Cron خارجي');
+        return value;
+    }
     const preset = INTERVAL_OPTIONS.find((o) => o.value === value);
     baseDelay = preset && preset.ms > 0 ? preset.ms : 0;
     quietCycles = 0;

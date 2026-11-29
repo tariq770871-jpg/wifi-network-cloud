@@ -1,5 +1,9 @@
 # دليل النشر السحابي
 
+> **مهجور — SUPERSEDED**: هذا دليل قديم (Neon + Render) ولم يُستخدم في النشر الفعلي.
+> المرجع الرسمي الوحيد: [`CLOUD_DEPLOY.md`](./CLOUD_DEPLOY.md).
+> This guide is obsolete (Neon + Render). The only authoritative document is `CLOUD_DEPLOY.md`.
+
 ## المتطلبات
 - حساب GitHub
 - حساب Render.com (مجاني)

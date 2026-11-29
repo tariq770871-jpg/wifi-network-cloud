@@ -85,10 +85,11 @@ node scripts\migrate-data.cjs "C:\Users\lenovo\AppData\Local\Temp\opencode\supab
 
 ## 9) سير العمل المعتمد
 1. أي تعديل يُنفّذ في `C:\wifi-network-cloud` فقط.
-2. يُرفع إلى GitHub على فرع `master`.
-3. Vercel ينشر تلقائياً (backend + web).
-4. التحقق بعد النشر: `build` ناجح + `/health` + تسجيل الدخول.
-5. النسخة المحلية تبقى للقراءة فقط كنسخة احتياطية عند الحاجة.
+2. المستودعان: الكود الخلفي في `wifi-network-cloud` (Root: `backend`)، والواجهة في `wifi-network-web` (جذر المستودع = تطبيق الواجهة). تعديلات `web` تُدفع إلى `web-origin` بعد اختبار البناء.
+3. يُرفع إلى GitHub على فرع `master`.
+4. Vercel ينشر تلقائياً (backend من `wifi-network-cloud`، web من `wifi-network-web`).
+5. التحقق بعد النشر: `build` ناجح + `/health` + تسجيل الدخول.
+6. النسخة المحلية تبقى للقراءة فقط كنسخة احتياطية عند الحاجة.
 
 ## ملاحظات
 - التحديثات اللحظية (Socket.IO) غير متاحة على serverless؛ الواجهة تستخدم polling بديلاً.
@@ -96,3 +97,22 @@ node scripts\migrate-data.cjs "C:\Users\lenovo\AppData\Local\Temp\opencode\supab
 - عمليات فحص الشبكات الطويلة قد تصطدم بحد زمن الدالة المجاني؛ تُختبر بعد النشر.
 - النفق المحلي (`cloudflared` → `127.0.0.1:5173`) أُوقف مع النسخة الاحتياطية؛ لا حاجة له بعد الانتقال للسحابة.
 - إيقاف/تشغيل النسخة الاحتياطية يتم عبر `scripts\stop-backup.ps1` (يدعم `-DryRun`).
+
+## 10) استكشاف الأعطال — «Username or password is invalid» من MikroTik
+
+كلمات مرور الراوترات مخزّنة مشفّرة (AES) بمفتاح `MIKROTIK_ENCRYPTION_KEY`.
+إذا اختلف المفتاح في Vercel عن المفتاح الذي شُفّرت به القيم عند الترحيل، يفشل فك التشفير
+ويُرسَل **حقل فارغ** إلى الراوتر، فيرد الراوتر حرفياً: `Username or password is invalid`.
+
+قاعدة إلزامية: **قيمة `MIKROTIK_ENCRYPTION_KEY` في Vercel يجب أن تكون مطابقة حرفياً**
+للمفتاح المستخدم عند الترحيل (بدون مسافات أو سطر جديد أو علامات اقتباس).
+
+خطوات الإصلاح:
+1. Vercel ← مشروع الخادم ← Settings ← Environment Variables.
+2. عدّل `MIKROTIK_ENCRYPTION_KEY` إلى القيمة الصحيحة (Production).
+3. Deployments ← Redeploy (تغيير المتغير لا يُطبَّق على نشر قديم).
+4. اختبر «اختبار الاتصال» من الواجهة على شبكة واحدة.
+
+ملاحظة معمارية: عناوين `192.168.x.x` الخاصة لا يمكن الوصول إليها من Vercel.
+للربط السحابي يجب استخدام اسم DDNS عام (مثل `*.sn.mynetname.net`) مع منفذ API/SSH مفتوح،
+أو نفق/VPN. الأجهزة التي تحمل عناوين خاصة تبقى تعمل محلياً فقط.
